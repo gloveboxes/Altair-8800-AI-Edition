@@ -223,7 +223,8 @@ foreach ($drive in @($images.Keys)) {
     $images[$drive] = (Resolve-Path -LiteralPath $images[$drive]).Path
 }
 if ($DiskFormat -eq 'Native') {
-    $Python = (Get-Command $Python -CommandType Application -ErrorAction Stop).Source
+    $Python = (Get-Command $Python -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
 }
 if ($DccDirectory) {
     $DccDirectory = (Resolve-Path -LiteralPath $DccDirectory).Path
