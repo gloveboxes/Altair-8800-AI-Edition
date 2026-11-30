@@ -1,6 +1,6 @@
 ---
 name: dcc-cpm-z80
-description: 'Write, build, test and debug dcc C applications for Z80 CP/M using the Apple container; edit persistent base disks and build/copy them to the Z80 SBC. Use for dcc, dccmake, C89/C99/C11, CP/M, DCCRTL, DXSVC, ROMLESS-SVC or VT100/ANSI terminal apps. Covers the 16-bit target and runtime subset.'
+description: 'Write, build, test, and debug dcc C applications for Z80 CP/M. Use the Altair interactive CP/M emulator in the Apple container for application runtime tests, including VT100 console and DXSVC behavior. Covers the 16-bit target, dccmake, DCCRTL, and project disk images.'
 argument-hint: 'Describe the C CP/M-Z80 task (write, build, test or debug)'
 ---
 
@@ -34,7 +34,8 @@ host ABI expectations.
 ## When to use
 
 - Writing, porting, or reviewing C89/C99/C11 code compiled by `dcc`.
-- Building/running/debugging a dcc program (`dccmake`, Apple container).
+- Building with `dccmake`, testing in the Altair interactive CP/M emulator,
+  or debugging in the Apple container.
 - Using the repository's ROMLESS-SVC client (`Apps/COMMON/DXSVC.H` / `DXSVC.C`).
 - CP/M file I/O, VT100/ANSI console UIs, or DCCRTL work.
 
@@ -225,7 +226,8 @@ characters can silently collide at link time — make such a one-file helper
 ## Build and run
 
 The standard build helper is `dccmake`, which runs the full CP/M pipeline.
-ntvcm is a compiler build tool; run application tests in the Apple container.
+Reserve `ntvcm` for build steps that explicitly invoke it, such as running
+emulated M80 or L80.
 
 **Build/run one program** (compile → peephole → strip runtime → M80 → L80):
 
@@ -233,14 +235,46 @@ ntvcm is a compiler build tool; run application tests in the Apple container.
 dccmake foo.c dcc-output=FOO dcc-peep=true
 ```
 
-Use `pwsh Apps/build-all.ps1` to build and install applications on
-`disks/512kb`. Stop any container before building or changing disks. Run
-`python3 scripts/z80_container.py start` or the VS Code task **Run interactive
-CP/M emulator**, select the drive, and run the installed application.
-The host disks are writable and changes persist. For source debugging, use
-**DCC CP/M: Debug active C file in Apple container**; this builds with `-g`
-and snapshots the project disks. Open http://127.0.0.1:8081/ for target I/O.
-See [container instructions](../../../docker/README.md).
+### Test in the Altair interactive CP/M emulator
+
+Use the Altair interactive emulator in the shared Apple container for runtime
+verification. This exercises the project's CP/M, BIOS, terminal input/output,
+and I/O adapter together. On first use, follow the [container setup](../../../docker/README.md).
+
+1. Build the app with `dccmake` from its directory. Use `pwsh Apps/build-all.ps1`
+   from the repo root when the test needs a full build and installation.
+2. For a single `.COM`, use the native installer. This example stages `FOO`
+   on drive C. Use the drive assigned by the app's folder and substitute the
+   actual build output. Stop the emulator before installing to a mounted disk.
+
+   ```sh
+   python3 scripts/cpm-install-native.py \
+     --image disks/512kb/drive_c_escape.img \
+     --host-file Apps/disk-c-apps/FOO/build/FOO.COM \
+     --cpm-file 0:FOO.COM
+   ```
+
+3. Launch the VS Code task **Run interactive CP/M emulator** or run
+   `python3 scripts/z80_container.py start` from the repo root. After `A>`
+   appears, switch to the target drive with `C:` and run `FOO`. Use the task
+   terminal or open `http://127.0.0.1:8080/` for the browser terminal. The
+   browser takes over input and output while connected.
+4. Exercise the changed behavior and check its observable result. For a
+   terminal app, check relevant keys, screen output, and return to the CP/M
+   prompt. For DXSVC calls, check outcomes on this adapter. Error 5 means the
+   requested service is unavailable on that backend.
+
+For isolated or automated tests, use temporary copies of all four 512 KiB
+images. Install the test binary into its target copy, then launch
+`python3 external/z80-cpm-container/docker/start.py --disk-dir /path/to/copies`.
+Pass `--skip-build` when the shared image is already prepared, and use distinct
+`--web-port`, `--sound-port`, and `--console-port` values if the normal session
+is running. The repo wrapper always uses `disks/512kb`. Drive the isolated
+session through the launcher terminal or the browser and stop it when finished.
+
+For source debugging, use **DCC CP/M: Debug active C file in Apple container**.
+It builds with `-g` and installs the debug binary on a private snapshot of
+drive B. Open `http://127.0.0.1:8081/` for debug target I/O.
 
 **Persistent base disks and SBC copies.**
 
@@ -345,5 +379,5 @@ for the full function inventory and `printf`/`scanf` conversion tables see
 3. **Match repo conventions.** Read a nearby working program first. In the dcc
    repo, the exhaustive reference is
    [dcc-c89-reference-guide.md](dcc-c89-reference-guide.md) at the repo root.
-4. **Build and run** on the project disks in the Apple container; set
-   `dcc-floatio=true` if you use `%f`. Compare observed output to expectations.
+4. **Build and test** in the [Altair interactive CP/M emulator](#test-in-the-altair-interactive-cpm-emulator).
+   Set `dcc-floatio=true` if you use `%f`.
