@@ -60,6 +60,30 @@ static char tip_text[75];
 static const char *message;
 static char console_buffer[4096];
 static uint32_t shuffle_state;
+static bool sound_available, sound_enabled;
+
+static inline void play_sound(int priority, int preset)
+{
+    if (sound_enabled)
+        snd_preset(priority, preset);
+}
+
+static inline void card_tick(int hz)
+{
+    if (sound_enabled)
+        snd_tone(1, hz, 28);
+}
+
+static void toggle_sound(void)
+{
+    if (!sound_available)
+        return;
+    sound_enabled = !sound_enabled;
+    if (sound_enabled)
+        card_tick(523);
+    else
+        snd_stop();
+}
 
 static inline int rank(Card card)
 {
@@ -276,6 +300,7 @@ static void new_deal(void)
     clear_tip();
     focus_on(0);
     message = "Build each suit from ace to king. Press T for a tip.";
+    play_sound(1, SND_RELOAD);
 }
 
 static void save_undo(const struct Pick *source)
@@ -307,6 +332,7 @@ static void undo_action(void)
     focus.pile = step->source.pile;
     focus.index = step->source.index;
     message = "Undid the last action.";
+    play_sound(2, SND_MENU_CANCEL);
 }
 
 static void apply_draw(struct Deal *state)
@@ -321,12 +347,18 @@ static void apply_draw(struct Deal *state)
 static void draw_stock(void)
 {
     if (deal.stock_size || deal.waste_size) {
-        message = deal.stock_size ? "Drew one card." : "Recycled the waste. Press D to draw.";
+        bool recycled = deal.stock_size == 0;
+
+        message = recycled ? "Recycled the waste. Press R to draw." : "Drew one card.";
         save_undo(&focus);
         apply_draw(&deal);
         remember_position();
         clear_tip();
         held.pile = -1;
+        if (recycled)
+            play_sound(1, SND_RELOAD);
+        else
+            card_tick(392);
     } else {
         message = "The stock and waste are empty.";
     }
@@ -404,21 +436,38 @@ static void apply_move(struct Deal *state, const struct Pick *pick, int target, 
 
 static void move_cards(const struct Pick *pick, int target)
 {
+    bool revealed, won;
+
     if (!legal_move(pick, target)) {
         if (pick->pile == tip.pile && target == tip_target && pick->index != tip.index)
-            message = "Press T to select the full suggested run, then Space to pick it up.";
+            message = "Press T to select the full suggested run, then pick it up.";
+        else if (target >= HOME && target < PILES)
+            message = "Foundations take one card of the matching suit in ace-to-king order.";
         else
             message = "That move is blocked. Choose another pile or press Esc.";
+        card_tick(220);
         return;
     }
+    revealed = pick->pile < COLS && pick->index > 0 &&
+               pick->index == deal.columns[pick->pile].hidden;
     save_undo(pick);
     apply_move(&deal, pick, target, picked_card(pick));
     remember_position();
     clear_tip();
     held.pile = -1;
     focus_on(target);
-    message = home_total() == CARDS ? "All four foundations are complete."
-                                    : "Moved.";
+    won = home_total() == CARDS;
+    message = won ? "All four foundations are complete." : "Moved.";
+    if (won)
+        play_sound(4, SND_FANFARE);
+    else if (target >= HOME)
+        play_sound(2, SND_MENU_CONFIRM);
+    else if (revealed) {
+        if (sound_enabled)
+            snd_sweep(2, 440, 698, 65);
+    } else {
+        card_tick(659);
+    }
 }
 
 enum TipScore {
@@ -590,7 +639,7 @@ static void describe_tip(bool carrying)
         }
     }
     if (carrying)
-        snprintf(tip_text, sizeof(tip_text), "Holding %s%s%s. Move %s with Space.",
+        snprintf(tip_text, sizeof(tip_text), "Holding %s%s%s. Move %s.",
                  first, last[0] ? " through " : "", last, target);
     else
         snprintf(tip_text, sizeof(tip_text), "Tip: move %s%s%s from %s %s.",
@@ -667,8 +716,8 @@ static void find_tip(void)
         if (!position_seen(&trial)) {
             clear_tip();
             tip_draw = true;
-            message = deal.stock_size ? "Tip: press Space or D to draw from stock."
-                                      : "Tip: press Space or D to recycle the waste.";
+            message = deal.stock_size ? "Tip: press Space or R to draw from stock."
+                                      : "Tip: press Space or R to recycle the waste.";
             return;
         }
     }
@@ -813,7 +862,7 @@ static void draw_frame(void)
     }
     fputs("\033[0m", stdout);
     cursor(30, 2);
-    fputs("1-7/W/A Pile  Arrows  SPC Move  F Home  D Draw  T Tip  U Undo  N New  Esc  Q", stdout);
+    fputs("1-7/CDHS Move W Pick A Pile Arrows+SPC R Draw T Tip U Undo N New M Sound Esc Q", stdout);
 }
 
 static void draw_full_card(int row, int column, Card card, bool selected,
@@ -827,6 +876,13 @@ static void draw_full_card(int row, int column, Card card, bool selected,
     }
 }
 
+static void draw_sound_status(void)
+{
+    cursor(1, 48);
+    fputs("\033[0m", stdout);
+    fputs(!sound_available ? "M:N/A" : sound_enabled ? "M:ON " : "M:OFF", stdout);
+}
+
 static void draw_board(void)
 {
     static int last_rows;
@@ -834,13 +890,14 @@ static void draw_board(void)
 
     cursor(1, 29);
     printf("STOCK %2d  WASTE %2d", (int)deal.stock_size, (int)deal.waste_size);
+    draw_sound_status();
     cursor(1, 55);
     printf("FOUNDATION  %2d / 52", home_total());
     draw_full_card(TOP_CARD_ROW, card_column(pile_column(STOCK)),
                    deal.stock_size ? BACK : EMPTY, selected_at(STOCK, 0),
-                   tip_draw ? TIP_SOURCE : NO_TIP_MARK, 'q');
+                   tip_draw ? TIP_SOURCE : NO_TIP_MARK, 'R');
     draw_full_card(TOP_CARD_ROW, card_column(pile_column(WASTE)), top(deal.waste, deal.waste_size),
-                   selected_at(WASTE, 0), tip_mark(WASTE, 0, false), 'q');
+                   selected_at(WASTE, 0), tip_mark(WASTE, 0, false), 'W');
     for (int s = 0; s < 4; s++) {
         draw_full_card(TOP_CARD_ROW, card_column(pile_column(HOME + s)),
                        deal.home[s] ? home_card(s, deal.home[s]) : EMPTY,
@@ -946,7 +1003,7 @@ static void draw_win_panel(void)
 {
     static const char *const lines[] = {
         "", "YOU WON!", "All 52 cards are home.", "",
-        "N New Deal    U Undo    Q Quit", ""
+        "N New Deal  U Undo  M Sound  Q Quit", ""
     };
     enum { TOP = 15, LEFT = 21, WIDTH = 38, LINE_COUNT = sizeof(lines) / sizeof(lines[0]) };
 
@@ -981,6 +1038,19 @@ static inline bool win_choice(int key)
     return key == 'N' || key == 'U' || key == 'Q';
 }
 
+static int read_win_key(void)
+{
+    int key = read_key();
+
+    if (key == 'M') {
+        toggle_sound();
+        draw_sound_status();
+        fflush(stdout);
+        return 0;
+    }
+    return key;
+}
+
 static int celebrate_win(void)
 {
     int key;
@@ -996,7 +1066,7 @@ static int celebrate_win(void)
             continue;
         svc_start_timer(1, 145);
         while (svc_timer_active(1)) {
-            key = read_key();
+            key = read_win_key();
             if (win_choice(key))
                 return key;
             if (key) {
@@ -1007,7 +1077,7 @@ static int celebrate_win(void)
     }
     draw_win_panel();
     do {
-        key = read_key();
+        key = read_win_key();
     } while (!win_choice(key));
     return key;
 }
@@ -1016,6 +1086,7 @@ static void pick_or_place(void)
 {
     if (held.pile >= 0) {
         if (held.pile == focus.pile) {
+            focus.index = held.index;
             held.pile = -1;
             message = "Selection cleared.";
         } else {
@@ -1029,9 +1100,10 @@ static void pick_or_place(void)
         if (held.pile == tip.pile && held.index == tip.index)
             describe_tip(true);
         else
-            message = "Choose a destination and press Space, or F for foundation.";
+            message = "Press a column number or C/D/H/S to place, or use arrows and Space.";
+        card_tick(523);
     } else {
-        message = "Select a face-up card first.";
+        message = focus.pile == WASTE ? "The waste is empty." : "Select a face-up card first.";
     }
 }
 
@@ -1060,6 +1132,19 @@ static void move_focus(int key)
     }
 }
 
+static inline int shortcut_pile(int key)
+{
+    if (key >= '1' && key <= '7')
+        return key - '1';
+    if (key >= 'A' && key <= 'Z') {
+        const char *letter = strchr(suits, key);
+
+        if (letter)
+            return HOME + (int)(letter - suits);
+    }
+    return -1;
+}
+
 static bool handle_key(int key)
 {
     if (key == 'T') {
@@ -1068,33 +1153,33 @@ static bool handle_key(int key)
         if (tip.pile >= 0 || tip_draw) {
             held.pile = -1;
             focus_on(tip_draw ? STOCK : tip.pile);
+            card_tick(698);
         }
         return true;
     }
-    if (key >= '1' && key <= '7') {
-        focus_on(key - '1');
+    int pile = shortcut_pile(key);
+    if (pile >= 0) {
+        if (focus.pile != pile)
+            focus_on(pile);
+        pick_or_place();
     } else if (key == 'W') {
         focus_on(WASTE);
+        if (held.pile < 0 || held.pile == WASTE)
+            pick_or_place();
     } else if (key == 'A') {
         focus_on(focus.pile >= HOME && focus.pile + 1 < PILES ? focus.pile + 1 : HOME);
     } else if (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN) {
         move_focus(key);
     } else if (key == ' ' || key == '\r' || key == '\n') {
         pick_or_place();
-    } else if (key == 'F') {
-        const struct Pick *pick = held.pile >= 0 ? &held : &focus;
-        Card card = picked_card(pick);
-
-        if (card == EMPTY || !legal_move(pick, HOME + suit(card)))
-            message = "Choose a single card that builds its foundation in suit.";
-        else
-            move_cards(pick, HOME + suit(card));
-    } else if (key == 'D') {
+    } else if (key == 'R') {
         draw_stock();
     } else if (key == 'U') {
         undo_action();
     } else if (key == 'N') {
         new_deal();
+    } else if (key == 'M') {
+        toggle_sound();
     } else if (key == 27) {
         clear_tip();
         held.pile = -1;
@@ -1110,6 +1195,8 @@ int main(void)
     int key;
 
     setvbuf(stdout, console_buffer, _IOFBF, sizeof(console_buffer));
+    sound_available = snd_init() != 0;
+    sound_enabled = sound_available;
     seed_shuffle();
     new_deal();
     draw_frame();
@@ -1118,6 +1205,8 @@ int main(void)
         bool won = home_total() == CARDS;
 
         key = won ? celebrate_win() : read_key();
+        if ((won || key == 'Q') && sound_enabled)
+            snd_stop();
         if (key == 'Q')
             break;
         if (key && handle_key(key)) {

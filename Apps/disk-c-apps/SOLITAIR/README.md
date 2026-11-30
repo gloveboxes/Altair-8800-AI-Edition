@@ -21,24 +21,34 @@ often as needed, and move the top card of a foundation back onto a legal
 tableau pile.
 
 Completing all four foundations fans out the four kings and opens the victory
-panel. Press `N` for a new deal, `U` to undo the winning move, or `Q` to quit.
+panel. Press `N` for a new deal, `U` to undo the winning move, `M` to toggle
+sound, or `Q` to quit.
 
 | Key | Action |
 | --- | --- |
-| `1`–`7`, `W`, `A` | Focus a tableau column, the waste, or cycle through the foundations |
+| `1`–`7` | Pick up from the numbered column or place held cards there immediately |
+| `C`, `D`, `H`, `S` | Pick up a foundation's top card or place the held card onto that suit's foundation immediately |
+| `W` | Pick up the top waste card immediately |
+| `A` | Cycle through the foundations |
 | Left / Right | Move across the tableau or across the stock, waste, and foundations |
 | Up / Down | Select a card within a tableau run. Press Up above the top face-up card to reach the upper piles, or Down from an upper pile to return to the tableau |
 | Space / Return | Pick up or place a card or run. With the stock focused, draw or recycle |
-| `F` | Send the selected or picked-up card to its foundation |
-| `D` | Draw one card, or recycle the waste when the stock is empty |
-| `T` | Show a tip and focus the exact card or run to pick up. Press Space, select the outlined destination, then press Space again. A draw tip focuses the stock |
+| `R` | Draw one card, or recycle the waste when the stock is empty |
+| `T` | Show a tip and focus the exact card or run. Use the source and destination shortcuts or use the arrows and Space. A draw tip focuses the stock |
 | `U` | Undo a move, draw, or recycle. Press it again to step back through up to 16 actions |
+| `M` | Toggle sound. The header shows whether it is on, off, or unavailable |
 | Esc | Cancel the selection and clear the tip |
 | `N` | Start a new deal |
 | `Q` / Ctrl-C | Quit |
 
-For example, to move the waste card onto column 4, press `W`, Space, `4`,
-then Space. Tips favor exposing face-down cards and advancing the
+For example, press `1`, `4` to move the bottom card of column 1 to column 4.
+Use the arrows first to choose the head of a run, then press its column number
+to pick it up. To send a diamond from column 1 home, press `1`, `D`.
+To move the waste card to column 4, press `W`, `4`. The arrows and Space or
+Return also work for all piles. Press the same column number or suit letter
+again to put held cards back. Press `W` again to put a waste card back.
+
+Tips favor exposing face-down cards and advancing the
 foundations when those cards are unlikely to be needed on the tableau. For
 setup moves, tips check for new follow-up opportunities using face-up cards.
 The draw hint gives more weight to a playable card at the top of the stock.
@@ -53,6 +63,11 @@ with `>` and its destination with `[`.
 At the start of a deal, press Up from column 1 to focus the stock and Space
 to draw. Move Right from the stock to the waste and foundations. When carrying
 a card or run, Up moves directly from the tableau to the upper piles.
+
+Sound starts enabled when the DXSVC speaker is available. Card pickup, draw,
+placement, and tip cues use short tones. Revealing a card, sending a card
+home, undoing a move, and winning have distinct sounds. The sound setting
+carries over when you start a new deal.
 
 ## Build
 
