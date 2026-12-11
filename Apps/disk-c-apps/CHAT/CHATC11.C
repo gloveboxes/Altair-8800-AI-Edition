@@ -8,15 +8,15 @@
 /*
  * CHATC11 - dcc C11 CP/M 2.2 chat client for the Altair 8800 emulator.
  *
- * This is the C11/Z80 port of the BDS C CHAT app.  It keeps the OpenAI
- * compatible JSON requests over framed chat services, and sends
- * console output through a fully buffered stdout stream.
+ * Chats with an Ollama server through its OpenAI-compatible
+ * /v1/chat/completions API, using the framed chat service; the firmware
+ * owns the server address. Console output uses a fully buffered stdout.
  *
  * Build with dccmake:
  *   dccmake
  */
 
-#define CHAT_VERSION "1.7-c11"
+#define CHAT_VERSION "2.0-c11"
 
 enum {
     MESSAGE_TYPE_USER = 1,
@@ -29,14 +29,24 @@ enum {
     REQUEST_BUFFER_LENGTH = 8192,
     CONFIG_VALUE_LENGTH = 16,
     MODEL_NAME_LENGTH = 64,
+    SERVER_IP_LENGTH = 16,
+
+    BDOS_OPEN_FILE = 15,
+    BDOS_CLOSE_FILE = 16,
+    BDOS_READ_SEQUENTIAL = 20,
+    BDOS_SET_DMA = 26,
+    CPM_DEFAULT_DMA = 0x80,
+    CPM_FCB_LENGTH = 36,
+    CPM_RECORD_LENGTH = 128,
     ENV_VALUE_BUFFER_LENGTH = 128,
 
     WRAP_LINE_WIDTH = 80,
     WRAP_WORD_BUFFER_SIZE = 80,
     CONSOLE_BUFFER_SIZE = 1024,
 
-    OPENAI_STATUS_EOF = 0,
-    OPENAI_STATUS_DATA_READY = 2,
+    CHAT_STATUS_EOF = 0,
+    CHAT_STATUS_FAILED = 3,
+    CHAT_IDLE_TIMEOUT_MS = 30000,
 
     ANSI_GREEN = 32,
     ANSI_YELLOW = 33,
@@ -58,11 +68,13 @@ static char system_prompt[SYSTEM_PROMPT_LENGTH];
 static char max_tokens_value[CONFIG_VALUE_LENGTH];
 static char temperature_value[CONFIG_VALUE_LENGTH];
 static char model_name[MODEL_NAME_LENGTH];
-static bool compatible_provider;
-static const char *reasoning_effort;
+static char server_ip[SERVER_IP_LENGTH];
+static uint8_t system_fcb[CPM_FCB_LENGTH];
+static uint8_t system_record[CPM_RECORD_LENGTH];
 static uint8_t message_types[MESSAGE_HISTORY_LIMIT];
 static uint8_t message_count;
 static bool response_truncated;
+static bool response_failed;
 
 static char request_buffer[REQUEST_BUFFER_LENGTH];
 static char response_buffer[ASSISTANT_RESPONSE_LENGTH];
@@ -76,7 +88,6 @@ static char wrap_word_buffer[WRAP_WORD_BUFFER_SIZE];
 static int install_console_buffer(void);
 static int console_write_char(int code);
 static int console_read_char(void);
-static int timer_delay_milliseconds(uint8_t timer, uint16_t milliseconds);
 static int console_move_cursor(int row, int col);
 static int console_clear_screen(void);
 static int console_set_color(int code);
@@ -96,6 +107,7 @@ static int chat_load_system_prompt(void);
 static int chat_run_session(void);
 static int chat_add_message(uint8_t type, const char *text);
 static int chat_drop_oldest_message(void);
+static void chat_drop_failed_turn(void);
 static int chat_show_history(void);
 static int chat_clear_history(void);
 static int chat_send_request(void);
@@ -105,7 +117,6 @@ static int chat_history_memory_used(void);
 static int chat_largest_free_block(void);
 static int chat_read_line(char *buf, int max);
 static int chat_load_environment(void);
-static int chat_load_thinking_config(void);
 static int chat_store_numeric_config(const char *value, char *destination, bool allow_decimal);
 static int chat_store_max_tokens(const char *val);
 static int chat_store_temperature(const char *val);
@@ -131,17 +142,6 @@ static int console_read_char(void)
 {
     fflush(stdout);
     return bdos(1, 0) & 0xff;
-}
-
-static int timer_delay_milliseconds(uint8_t timer, uint16_t milliseconds)
-{
-    if (timer > 2)
-        return -1;
-
-    svc_start_timer(timer, milliseconds);
-    while (svc_timer_active(timer))
-        ;
-    return 0;
 }
 
 static int console_move_cursor(int row, int col)
@@ -183,16 +183,23 @@ static int env_get_value(const char *key, char *val, int maxlen)
     int key_length = strlen(key);
     int length;
     int index;
+    int diagnostics;
 
     val[0] = '\0';
     if (key_length < 1 || key_length > 16)
         return -1;
     request[0] = key_length;
     memcpy(request + 1, key, key_length);
+    /* A missing key is an expected answer; report only real failures. */
+    diagnostics = svc_error_output(0);
     length = svc_operation_send(SERVICE_GROUP_ENVIRONMENT, ENV_COMMAND_GET, request, key_length + 1,
                     response, ENV_VALUE_LENGTH - 1);
-    if (length < 0)
+    svc_error_output(diagnostics);
+    if (length < 0) {
+        if (length != ENV_ERROR_NOT_FOUND && diagnostics)
+            printf("\nService I/O error %d\n", -length);
         return length;
+    }
     if (length >= maxlen)
         length = maxlen - 1;
     for (index = 0; index < length; index++)
@@ -278,7 +285,6 @@ static int json_generate_chat_request(const char *system_message, const uint8_t 
                   char *const *texts, int message_total, char *outbuf, int outsize)
 {
     int pos;
-    int previous_position;
     const char *message_text;
 
     pos = 0;
@@ -299,54 +305,33 @@ static int json_generate_chat_request(const char *system_message, const uint8_t 
     if (json_append_text(outbuf, &pos, outsize, "\"}") < 0)
         return -1;
 
+    /* Any overflow fails the whole request; the caller drops the oldest
+       message and rebuilds, so the history sent never has gaps. */
     for (int index = 0; index < message_total; index++) {
         message_text = texts[index];
         if (message_text == NULL)
             message_text = "";
-
-        previous_position = pos;
-        if (json_append_text(outbuf, &pos, outsize, ",{\"role\":\"") < 0)
+        if (json_append_text(outbuf, &pos, outsize, ",{\"role\":\"") < 0 ||
+            json_append_text(outbuf, &pos, outsize,
+                             types[index] == MESSAGE_TYPE_ASSISTANT ? "assistant" : "user") < 0 ||
+            json_append_text(outbuf, &pos, outsize, "\",\"content\":\"") < 0 ||
+            json_append_escaped_text(outbuf, &pos, outsize, message_text) < 0 ||
+            json_append_text(outbuf, &pos, outsize, "\"}") < 0)
             return -1;
-        if (json_append_text(outbuf, &pos, outsize,
-                             types[index] == MESSAGE_TYPE_ASSISTANT ? "assistant" : "user") < 0) {
-            pos = previous_position;
-            outbuf[pos] = '\0';
-            continue;
-        }
-        if (json_append_text(outbuf, &pos, outsize, "\",\"content\":\"") < 0) {
-            pos = previous_position;
-            outbuf[pos] = '\0';
-            continue;
-        }
-        if (json_append_escaped_text(outbuf, &pos, outsize, message_text) < 0) {
-            pos = previous_position;
-            outbuf[pos] = '\0';
-            continue;
-        }
-        if (json_append_text(outbuf, &pos, outsize, "\"}") < 0) {
-            pos = previous_position;
-            outbuf[pos] = '\0';
-            continue;
-        }
     }
 
     if (json_append_text(outbuf, &pos, outsize, "],\"max_tokens\":") < 0)
         return -1;
     if (json_append_text(outbuf, &pos, outsize, max_tokens_value) < 0)
         return -1;
-    if (json_append_text(outbuf, &pos, outsize, ",\"temperature\":") < 0)
-        return -1;
-    if (json_append_text(outbuf, &pos, outsize, temperature_value) < 0)
-        return -1;
-    if (json_append_text(outbuf, &pos, outsize, ",\"stream\":true") < 0)
-        return -1;
-    if (reasoning_effort != NULL) {
-        if (json_append_text(outbuf, &pos, outsize, ",\"reasoning_effort\":\"") < 0 ||
-            json_append_text(outbuf, &pos, outsize, reasoning_effort) < 0 ||
-            json_append_text(outbuf, &pos, outsize, "\"") < 0)
+    if (temperature_value[0] != '\0') {
+        if (json_append_text(outbuf, &pos, outsize, ",\"temperature\":") < 0 ||
+            json_append_text(outbuf, &pos, outsize, temperature_value) < 0)
             return -1;
     }
-    if (json_append_text(outbuf, &pos, outsize, "}") < 0)
+    /* Thinking stays off: it delays the first visible reply text. */
+    if (json_append_text(outbuf, &pos, outsize,
+                         ",\"stream\":true,\"reasoning_effort\":\"none\"}") < 0)
         return -1;
 
     return pos;
@@ -358,8 +343,6 @@ static int chat_initialize(void)
     strcpy(max_tokens_value, "1024");
     strcpy(temperature_value, "0.7");
     strcpy(model_name, "gemma3:1b");
-    compatible_provider = false;
-    reasoning_effort = NULL;
 
     message_count = 0;
     response_truncated = false;
@@ -372,52 +355,48 @@ static int chat_initialize(void)
 
 static int chat_load_system_prompt(void)
 {
-    int character_value;
     int message_index;
-    FILE *system_file;
+    int index;
+    uint8_t character_value;
 
-    system_file = fopen("CHAT.SYS", "r");
-    if (system_file == NULL)
-        system_file = fopen("chat.sys", "r");
-    if (system_file == NULL) {
+    /* Direct BDOS reads keep stdio file support out of the binary. */
+    memset(system_fcb, 0, sizeof(system_fcb));
+    memcpy(system_fcb + 1, "CHAT    SYS", 11);
+    bdos(BDOS_SET_DMA, (int)(intptr_t)system_record);
+    if ((bdos(BDOS_OPEN_FILE, (int)(intptr_t)system_fcb) & 0xff) == 0xff) {
+        bdos(BDOS_SET_DMA, CPM_DEFAULT_DMA);
         printf("Error: missing CHAT.SYS\n");
         fflush(stdout);
         return -1;
     }
 
     message_index = 0;
-    while (message_index < SYSTEM_PROMPT_LENGTH - 1 && (character_value = getc(system_file)) != EOF) {
-        if (character_value == 26)
+    while (message_index < SYSTEM_PROMPT_LENGTH - 1 &&
+           bdos(BDOS_READ_SEQUENTIAL, (int)(intptr_t)system_fcb) == 0) {
+        for (index = 0; index < CPM_RECORD_LENGTH &&
+             message_index < SYSTEM_PROMPT_LENGTH - 1; index++) {
+            character_value = system_record[index] & 0x7f;
+            if (character_value == 26)
+                break;
+            system_prompt[message_index++] = (char)character_value;
+        }
+        if (index < CPM_RECORD_LENGTH)
             break;
-        system_prompt[message_index++] = (char)(character_value & 0x7f);
     }
     system_prompt[message_index] = '\0';
-    fclose(system_file);
+    bdos(BDOS_CLOSE_FILE, (int)(intptr_t)system_fcb);
+    bdos(BDOS_SET_DMA, CPM_DEFAULT_DMA);
 
-    if (chat_load_environment() < 0)
-        return -1;
-    return chat_load_thinking_config();
+    return chat_load_environment();
 }
 
 static int chat_show_help(void)
 {
-    printf("CHATC11 - OpenAI / compatible chat client\n\n");
-    printf("Usage: CHATC11 [-H]\n\n");
-    printf("Setup may be done from the startup config menu\n");
-    printf("or from CP/M using ESP32 ENV variables.\n\n");
-    printf("Compatible example:\n");
-    printf("  ENV CHAT_PROVIDER=compatible\n");
-    printf("  ENV CHAT_ENDPOINT=http://host:11434/v1/chat/completions\n");
-    printf("  ENV CHAT_MODEL=gemma3:1b\n");
-    printf("  ENV CHAT_MAX_TOKENS=1024\n");
-    printf("  ENV CHAT_TEMPERATURE=0.7\n");
-    printf("  ENV CHAT_THINK=false\n\n");
-    printf("Ollama thinking: false (default), true, or default\n");
-    printf("to use the server default. OpenAI ignores CHAT_THINK.\n\n");
-    printf("OpenAI example:\n");
-    printf("  ENV CHAT_PROVIDER=openai\n");
-    printf("  ENV CHAT_OPENAI_KEY=your-api-key\n");
-    printf("  ENV CHAT_MODEL=gpt-4o-mini\n\n");
+    printf("CHAT - chat for an Ollama server\n\n");
+    printf("Usage: CHAT [-H]\n\n");
+    printf("Set up the server from the USB console: Ctrl-] c, then 3.\n");
+    printf("The wizard stores CHAT_SERVER_IP and lets you pick\n");
+    printf("CHAT_MODEL, CHAT_MAX_TOKENS and CHAT_TEMPERATURE.\n\n");
     printf("Missing ENV values are seeded on first run.\n");
     fflush(stdout);
     return 0;
@@ -430,6 +409,11 @@ static int chat_load_environment(void)
     if (env_initialize() != 0)
         return -1;
 
+    /* The firmware owns CHAT_SERVER_IP; the client only displays it. */
+    env_get_value("CHAT_SERVER_IP", val, ENV_VALUE_BUFFER_LENGTH);
+    strncpy(server_ip, val, sizeof(server_ip) - 1);
+    server_ip[sizeof(server_ip) - 1] = '\0';
+
     if (env_get_value("CHAT_MODEL", val, ENV_VALUE_BUFFER_LENGTH) == 0 && val[0] != '\0')
         chat_store_model(val);
     else
@@ -440,48 +424,12 @@ static int chat_load_environment(void)
     else
         env_set_value("CHAT_MAX_TOKENS", max_tokens_value);
 
-    if (env_get_value("CHAT_TEMPERATURE", val, ENV_VALUE_BUFFER_LENGTH) == 0 && val[0] != '\0')
+    if (env_get_value("CHAT_TEMPERATURE", val, ENV_VALUE_BUFFER_LENGTH) == 0 && val[0] != '\0') {
         chat_store_temperature(val);
-    else
+    } else {
         env_set_value("CHAT_TEMPERATURE", temperature_value);
-
-    return 0;
-}
-
-static int chat_load_thinking_config(void)
-{
-    static char val[ENV_VALUE_BUFFER_LENGTH];
-    int status;
-
-    compatible_provider = false;
-    reasoning_effort = NULL;
-    status = env_get_value("CHAT_PROVIDER", val, sizeof(val));
-    if (status == ENV_ERROR_NOT_FOUND)
-        return 0;
-    if (status < 0)
-        return status;
-    compatible_provider = strcmp(val, "compatible") == 0 || strcmp(val, "ollama") == 0;
-    if (!compatible_provider)
-        return 0;
-
-    status = env_get_value("CHAT_THINK", val, sizeof(val));
-    if (status == ENV_ERROR_NOT_FOUND || (status == 0 && val[0] == '\0')) {
-        status = env_set_value("CHAT_THINK", "false");
-        if (status < 0)
-            return status;
-        strcpy(val, "false");
-    } else if (status < 0) {
-        return status;
     }
-    if (strcmp(val, "false") == 0)
-        reasoning_effort = "none";
-    else if (strcmp(val, "true") == 0)
-        reasoning_effort = "medium";
-    else if (strcmp(val, "default") != 0) {
-        printf("Error: CHAT_THINK must be false, true or default\n");
-        fflush(stdout);
-        return -1;
-    }
+
     return 0;
 }
 
@@ -520,6 +468,10 @@ static int chat_store_max_tokens(const char *value)
 
 static int chat_store_temperature(const char *value)
 {
+    if (strcmp(value, "default") == 0) {
+        temperature_value[0] = '\0';
+        return 0;
+    }
     return chat_store_numeric_config(value, temperature_value, true);
 }
 
@@ -565,14 +517,12 @@ static int chat_run_session(void)
     char input[USER_INPUT_LENGTH];
 
     console_clear_screen();
-    printf("Altair 8800 Chat v%s\n", CHAT_VERSION);
-    printf("=======================\n\n");
+    printf("Chat for Ollama Server v%s\n", CHAT_VERSION);
+    printf("============================\n\n");
+    printf("Server IP:   %s\n", server_ip[0] ? server_ip : "not set");
     printf("Model:       %s\n", model_name);
-    printf("Temperature: %s\n", temperature_value);
+    printf("Temperature: %s\n", temperature_value[0] ? temperature_value : "default");
     printf("Max tokens:  %s\n", max_tokens_value);
-    if (compatible_provider)
-        printf("Thinking:    %s\n", reasoning_effort == NULL ? "model default" :
-               strcmp(reasoning_effort, "none") == 0 ? "off" : "on");
     printf("\n");
     printf("System (CHAT.SYS):\n%s\n\n", system_prompt);
     chat_show_commands();
@@ -617,7 +567,8 @@ static int chat_run_session(void)
         console_reset_color();
         fflush(stdout);
 
-        chat_send_request();
+        if (chat_send_request() < 0)
+            chat_drop_failed_turn();
 
         printf("\n\n");
         fflush(stdout);
@@ -666,6 +617,18 @@ static int chat_drop_oldest_message(void)
     message_types[message_count] = 0;
     message_texts[message_count] = NULL;
     return 0;
+}
+
+/* A turn that did not complete leaves no trace, so error text never becomes
+ * model context and the user can simply retry. */
+static void chat_drop_failed_turn(void)
+{
+    if (message_count == 0 || message_types[message_count - 1] != MESSAGE_TYPE_USER)
+        return;
+    message_count--;
+    free(message_texts[message_count]);
+    message_types[message_count] = 0;
+    message_texts[message_count] = NULL;
 }
 
 static int chat_show_history(void)
@@ -762,8 +725,6 @@ static int chat_send_request(void)
     int response_length;
     int trimmed_messages;
 
-    if (chat_load_thinking_config() < 0)
-        return -1;
     trimmed_messages = 0;
     request_length = json_generate_chat_request(system_prompt, message_types, message_texts,
                                                  message_count, request_buffer,
@@ -802,6 +763,12 @@ static int chat_send_request(void)
         return -1;
 
     response_length = chat_receive_response(response_buffer, ASSISTANT_RESPONSE_LENGTH, true);
+    if (response_failed) {
+        if (response_length > 0 && response_buffer[response_length - 1] != '\n')
+            printf("\n");
+        fflush(stdout);
+        return -1;
+    }
     if (response_length > 0) {
         chat_add_message(MESSAGE_TYPE_ASSISTANT, response_buffer);
         if (response_buffer[response_length - 1] != '\n')
@@ -810,6 +777,8 @@ static int chat_send_request(void)
             printf("[response truncated]\n");
     } else {
         printf("No response received\n");
+        fflush(stdout);
+        return -1;
     }
     fflush(stdout);
     return 0;
@@ -825,107 +794,97 @@ static int chat_receive_response(char *buffer, int bufsize, bool echo)
     int chunk_index;
     uint8_t character_value;
     int pos;
-    int timeout;
     int pending_newlines;
     int buffered_echo_count;
 
     pos = 0;
-    timeout = 0;
     pending_newlines = 0;
     buffered_echo_count = 0;
     response_truncated = false;
+    response_failed = false;
     buffer[0] = '\0';
 
     if (echo)
         wrap_reset();
 
+    /* Each read returns the stream status, so the loop polls without a
+       separate status call or sleep; timer 1 bounds idle time. */
+    maximum[0] = 0;
+    maximum[1] = 1;
+    svc_start_timer(1, CHAT_IDLE_TIMEOUT_MS);
     while (pos < bufsize - 1) {
-        if (svc_operation_send(SERVICE_GROUP_CHAT, 4, NULL, 0, chunk, 1) != 1)
+        chunk_length = svc_operation_send(SERVICE_GROUP_CHAT, 5, maximum, 2, chunk, sizeof(chunk));
+        if (chunk_length < 3)
             return -1;
+        chunk_count = chunk[1] | ((unsigned)chunk[2] << 8);
+        if (chunk_count > 256 || chunk_length != chunk_count + 3) {
+            printf("Error: malformed chat chunk\n");
+            return -1;
+        }
         status = chunk[0];
-        if (status == OPENAI_STATUS_DATA_READY) {
-            maximum[0] = 0;
-            maximum[1] = 1;
-            chunk_length = svc_operation_send(SERVICE_GROUP_CHAT, 5, maximum, 2, chunk, sizeof(chunk));
-            if (chunk_length < 3)
-                return -1;
-            chunk_count = chunk[1] | ((unsigned)chunk[2] << 8);
-            if (chunk_count > 256 || chunk_length != chunk_count + 3) {
-                printf("Error: malformed chat chunk\n");
-                return -1;
+        for (chunk_index = 0; chunk_index < chunk_count &&
+             pos < bufsize - 1; chunk_index++) {
+            character_value = chunk[chunk_index + 3] & 0x7f;
+
+            if (character_value == '\r')
+                continue;
+            if (character_value == '\n') {
+                pending_newlines++;
+                continue;
             }
-            status = chunk[0];
-            for (chunk_index = 0; chunk_index < chunk_count &&
-                 pos < bufsize - 1; chunk_index++) {
-                character_value = chunk[chunk_index + 3] & 0x7f;
 
-                if (character_value == '\r')
-                    continue;
-                if (character_value == '\n') {
-                    pending_newlines++;
-                    continue;
-                }
-
-                if (pending_newlines > 0) {
-                    if (pending_newlines == 1) {
-                        if (pos > 0 && buffer[pos - 1] != ' ' && character_value != ' ' &&
-                            pos < bufsize - 1) {
-                            buffer[pos++] = ' ';
-                            if (echo)
-                                wrap_write_char(' ');
-                        }
-                    } else {
-                        if (pos > 0 && buffer[pos - 1] != '\n' && pos < bufsize - 1) {
-                            buffer[pos++] = '\n';
-                            if (echo)
-                                wrap_write_char('\n');
-                        }
-                        if (pos < bufsize - 1) {
-                            buffer[pos++] = '\n';
-                            if (echo)
-                                wrap_write_char('\n');
-                        }
+            if (pending_newlines > 0) {
+                if (pending_newlines == 1) {
+                    if (pos > 0 && buffer[pos - 1] != ' ' && character_value != ' ' &&
+                        pos < bufsize - 1) {
+                        buffer[pos++] = ' ';
+                        if (echo)
+                            wrap_write_char(' ');
                     }
-                    pending_newlines = 0;
-                }
-
-                if (pos >= bufsize - 1) {
-                    response_truncated = true;
-                    break;
-                }
-
-                buffer[pos++] = (char)character_value;
-                if (echo) {
-                    wrap_write_char(character_value);
-                    buffered_echo_count++;
-                    if (buffered_echo_count >= 96) {
-                        fflush(stdout);
-                        buffered_echo_count = 0;
+                } else {
+                    if (pos > 0 && buffer[pos - 1] != '\n' && pos < bufsize - 1) {
+                        buffer[pos++] = '\n';
+                        if (echo)
+                            wrap_write_char('\n');
+                    }
+                    if (pos < bufsize - 1) {
+                        buffer[pos++] = '\n';
+                        if (echo)
+                            wrap_write_char('\n');
                     }
                 }
+                pending_newlines = 0;
             }
-            if (pos >= bufsize - 1)
+
+            if (pos >= bufsize - 1) {
                 response_truncated = true;
-            if (chunk_count > 0)
-                timeout = 0;
-            else if (status == OPENAI_STATUS_EOF)
                 break;
-            else {
-                if (++timeout > 3000)
-                    break;
-                timer_delay_milliseconds(0, 10);
             }
-        } else if (status == OPENAI_STATUS_EOF) {
+
+            buffer[pos++] = (char)character_value;
+            if (echo) {
+                wrap_write_char(character_value);
+                buffered_echo_count++;
+                if (buffered_echo_count >= 96) {
+                    fflush(stdout);
+                    buffered_echo_count = 0;
+                }
+            }
+        }
+        if (pos >= bufsize - 1)
+            response_truncated = true;
+        if (chunk_count > 0) {
+            svc_start_timer(1, CHAT_IDLE_TIMEOUT_MS);
+        } else if (status == CHAT_STATUS_EOF || status == CHAT_STATUS_FAILED) {
+            response_failed = status == CHAT_STATUS_FAILED;
             break;
         } else {
-            timeout++;
-            if (timeout > 3000)
-                break;
             if (echo && buffered_echo_count > 0) {
                 fflush(stdout);
                 buffered_echo_count = 0;
             }
-            timer_delay_milliseconds(0, 10);
+            if (!svc_timer_active(1))
+                break;
         }
     }
 

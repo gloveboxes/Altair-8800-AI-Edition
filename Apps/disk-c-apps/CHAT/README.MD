@@ -1,126 +1,48 @@
-# CHAT.COM — Setup Guide
+# CHAT.COM — Chat for an Ollama Server
 
-`CHAT.COM` is a CP/M client for OpenAI Chat Completions and any compatible
-endpoint (Ollama, llama.cpp server, LM Studio, vLLM, etc.). It talks to the
-host through Intel 8080 I/O ports backed by libcurl on the desktop emulator
-and by the ESP-IDF HTTP client on the ESP32 firmware.
+`CHAT.COM` is a CP/M chat client for an [Ollama](https://ollama.com) server on
+the LAN. It sends OpenAI-compatible JSON to Ollama's `/v1/chat/completions`
+API and streams the reply to the console.
 
 The dcc C11 client links `../COMMON/DXSVC.C` and uses ROMLESS-SVC/1 on ports
-2/3/4. ENV requests are self-contained length-delimited group `0x30`
-transactions. Chat group `0x50` receives APPEND blocks of at most 2047 bytes,
-then an explicit SUBMIT; STATUS and READ_CHUNK transactions consume up to
-256 response bytes at a time. No read-port trigger or legacy NUL-terminated
-transport is used. Timer delays use millisecond timer 0 in group `0x10`.
-Transport failures are diagnosed and reset by the shared helper.
+2/3/4. ENV requests are length-delimited group `0x30` transactions. Chat group
+`0x50` receives APPEND blocks of at most 2047 bytes, then an explicit SUBMIT;
+The reply streams through back-to-back READ_CHUNK transactions of up to 256
+bytes; each also returns the stream status, so there is no separate STATUS poll
+or sleep. Millisecond timer 1 in group `0x10` ends the reply after 30 s without
+data. When a reply ends with
+status FAILED (3), the error text is shown but neither it nor the unanswered
+message is kept in the history; just retry.
 
 Build with `dccmake` for `build/CHAT.COM` without installing a disk image.
-Run `sh ./test-services.sh` for repeatable native tests of APPEND sizing,
-ENV payloads, waiting/status/chunk handling, response formatting and SUBMIT
-errors, plus thinking defaults, provider switching, exact JSON and buffer
+Run `sh ./test-services.sh` for native tests of CHAT.SYS loading, APPEND sizing, ENV payloads,
+chunk handling, the idle deadline, response formatting, failed turns, exact JSON and buffer
 bounds. These stub service operations; they do not test live HTTP streaming.
 
-All configuration is read from the Altair env store via the `ENV` app
-(set with `ENV NAME=value`) or, on the device, from the web config portal.
-Both sides share the NVS namespace `ENVIRONMENT` on the ESP32, and
-`altair_local/altair_env.txt` on the host emulator.
+## Setup
 
-## Required environment variables
-
-### ESP32 firmware (`port_drivers/chat_io.c`)
-
-| Variable | When | Purpose |
-|---|---|---|
-| `CHAT_PROVIDER`    | always | `openai` (uses `https://api.openai.com/v1/chat/completions`) or `compatible` (uses `CHAT_ENDPOINT`) |
-| `CHAT_ENDPOINT`    | `CHAT_PROVIDER=compatible` | Full URL, e.g. `http://192.168.1.20:11434/v1/chat/completions` |
-| `CHAT_OPENAI_KEY`  | `CHAT_PROVIDER=openai` (optional for `compatible`) | Bearer token sent in the `Authorization` header |
-
-### Host emulator (`altair_local/PortDrivers/host_chat_io.c`)
-
-The host emulator now honors the same `CHAT_PROVIDER` / `CHAT_ENDPOINT` /
-`CHAT_OPENAI_KEY` variables as the ESP32 firmware. The driver picks one URL
-at startup (logged as `[Chat] provider=... url=... key=...`). To change
-provider/endpoint, edit `altair_local/altair_env.txt` and relaunch
-`altair-local`.
-
-### Read by `CHAT.COM` itself (both platforms, via `e_get`)
+On the Z80 ROMless SBC, open the USB console configuration (`Ctrl-]` then
+`c`) and choose `3 - Ollama chat`. The wizard asks for the server IP address,
+lists the models installed on the server for you to pick from, then asks for
+the maximum tokens and temperature. The Pico connects to
+`http://IP:11434/v1/chat/completions`.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `CHAT_MODEL`       | `gemma3:1b` | Model name passed to the API |
-| `CHAT_MAX_TOKENS`  | `1024`      | `max_tokens` in the request |
-| `CHAT_TEMPERATURE` | `0.7`       | Sampling temperature |
-| `CHAT_THINK`       | `false`     | Ollama thinking control for `compatible`/`ollama`; ignored for `openai` |
+| `CHAT_SERVER_IP`   | —           | Ollama server IPv4 address (read by the firmware) |
+| `CHAT_MODEL`       | `gemma3:1b` | Model name sent in each request |
+| `CHAT_MAX_TOKENS`  | `1024`      | `max_tokens` in each request |
+| `CHAT_TEMPERATURE` | `0.7`       | Sampling temperature; `default` omits it so the model's default applies |
 
-These can also be set in the env store with `ENV NAME=value`; values are
-read fresh each time `CHAT.COM` starts.
+The values can also be changed with `ENV NAME=value`; `CHAT.COM` reads them
+when it starts and seeds missing ones.
 
-### Ollama thinking control (CHAT 1.7-c11)
+Every request sends `"reasoning_effort":"none"`, which Ollama maps to
+thinking off, so replies start without a hidden thinking phase.
 
-With `CHAT_PROVIDER=compatible` (the usual Ollama setup), thinking is disabled
-by default. The Pico also accepts the explicit `CHAT_PROVIDER=ollama` alias;
-the ESP32 and desktop drivers still use `compatible`.
-
-| `CHAT_THINK` | OpenAI-compatible request field | Behavior |
-|---|---|---|
-| Absent, empty, or `false` | `"reasoning_effort":"none"` | Request a direct answer without a thinking phase |
-| `true` | `"reasoning_effort":"medium"` | Enable thinking for models with boolean controls; request medium effort where supported |
-| `default` | Field omitted | Leave thinking to the server/model default |
-
-Only models that support disabling thinking can honor `none`. This uses the
-OpenAI-compatible `/v1/chat/completions` parameter, **not** the native Ollama
-`think` parameter. The host/Pico/ESP32 driver forwards the JSON unchanged.
-Reasoning output remains hidden; only the final answer is displayed.
-
-`CHAT_THINK` and `CHAT_PROVIDER` are re-read before each turn, so switching
-back to OpenAI never carries a stale Ollama option. OpenAI (including an
-absent/empty provider) does not read or emit `CHAT_THINK`. Missing/empty
-`CHAT_THINK` is seeded as `false` for compatible providers, as with the other
-first-run defaults. Values are lowercase `false`, `true`, or `default`;
-invalid values and ENV read/write failures stop the request rather than
-silently using another mode. The usual service helper may print a NOT_FOUND
-diagnostic while seeding a missing key on first use.
-
-For non-Ollama compatible servers that do not implement `reasoning_effort`,
-set `ENV CHAT_THINK=default` to preserve their original request format.
-Thinking still counts toward CHAT's token budget, and a model that produces
-no answer content for approximately 30 seconds can hit the client's idle
-timeout.
-
-Examples, entered at the CP/M prompt before starting CHAT (or changed from a
-second console between turns):
-
-```text
-ENV CHAT_THINK=false
-ENV CHAT_THINK=true
-ENV CHAT_THINK=default
-```
-
-These are alternatives, not a sequence to run. No Pico firmware update is
-needed for this setting; install the rebuilt `build/CHAT.COM` and keep the
-existing `CHAT.SYS`. Building does not install a disk image or change a board.
-
-## Example: OpenAI
-
-Set inside CP/M:
-
-```text
-A>ENV CHAT_PROVIDER=openai
-A>ENV CHAT_OPENAI_KEY=sk-proj-xxxxxxxxxxxxxxxxxxxxxxxx
-A>ENV CHAT_MODEL=gpt-4o-mini
-A>CHAT
-```
-
-The same `CHAT_OPENAI_KEY` name is used on both the ESP32 firmware and the
-host emulator (set it in `altair_local/altair_env.txt` for the host).
-
-## Example: Ollama on the LAN
-
-```text
-A>ENV CHAT_PROVIDER=compatible
-A>ENV CHAT_ENDPOINT=http://192.168.1.20:11434/v1/chat/completions
-A>ENV CHAT_MODEL=gemma3:1b
-A>CHAT
-```
+The ESP32 firmware and the desktop host emulator use a full URL instead of
+`CHAT_SERVER_IP`: set `CHAT_PROVIDER=compatible` and
+`CHAT_ENDPOINT=http://IP:11434/v1/chat/completions`.
 
 For the Ollama server itself to accept connections from the Altair and use a
 useful context window, configure it as below.
