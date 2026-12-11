@@ -2588,6 +2588,8 @@ DBRET:  RET
 ; GETFCB - build FNAME from the default FCB (5CH).  Returns A=1 if a name.
 ; ===========================================================================
 GETFCB:
+        LDA     DEFFCB          ; drive code (0=default, 1=A:, 2=B:, ...)
+        STA     FDRV
         LXI     H,FNAME
         SHLD    GFD
 ; copy base chars (FCB+1..+8) skipping spaces
@@ -2644,6 +2646,8 @@ NF0:    MOV     M,A
         DCR     B
         JNZ     NF0
         LHLD    NFFCB
+        LDA     FDRV
+        MOV     M,A
         INX     H
         MVI     B,11
         MVI     A,' '
@@ -2736,6 +2740,9 @@ MB0:    MOV     M,A
         INX     H
         DCR     B
         JNZ     MB0
+        LDA     FDRV
+        STA     RFCB
+        STA     RFCB+16
 ; source name -> RFCB+1..+8 (padded), ext -> RFCB+9..+11
         LXI     D,FNAME
         LXI     H,RFCB+1
@@ -2823,6 +2830,9 @@ UB0:    MOV     M,A
         INX     H
         DCR     B
         JNZ     UB0
+        LDA     FDRV
+        STA     RFCB
+        STA     RFCB+16
 ; source = base.BAK at RFCB
         LXI     D,FNAME
         LXI     H,RFCB+1
@@ -3399,6 +3409,7 @@ LDC:    DS      1
 SVR:    DS      2
 SVP:    DS      2
 WRIDX:  DS      1
+FDRV:   DS      1
 
 ; Runtime buffers retain their RAM addresses without padding the COM file.
 FNAME   EQU     $
