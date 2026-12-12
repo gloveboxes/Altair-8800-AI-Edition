@@ -6,14 +6,15 @@ Altair 8800 emulator for ESP32-S3 boards, built and tested with ESP-IDF v6.0.2 (
 
 ## Cloning (with submodules)
 
-This repo uses submodules for the local Z80 ROMless SBC emulator. Clone
-recursively:
+Clone recursively to include the shared CP/M applications in `Apps/` and the
+other submodules:
 
 ```bash
-git clone --recurse-submodules https://github.com/gloveboxes/esp32-altair-8800
+git clone --recurse-submodules https://github.com/gloveboxes/Altair-8800-AI-Edition.git
 ```
 
-If you already cloned without `--recurse-submodules`, initialize the submodule afterwards:
+If you already cloned without `--recurse-submodules`, run this from the project
+directory:
 
 ```bash
 git submodule update --init --recursive

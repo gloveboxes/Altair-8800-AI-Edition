@@ -7,13 +7,16 @@
 
 ## Clone the Solution Repo
 
+Clone recursively to include the shared CP/M applications in `Apps/` and the
+other submodules.
+
 === "Windows"
 
     1. Open WSL/Ubuntu terminal window.
     2. Clone the repo
 
         ```bash
-        git clone --recurse-submodules https://github.com/gloveboxes/Altair-8800-Emulator
+        git clone --recurse-submodules https://github.com/gloveboxes/Altair-8800-AI-Edition.git
         ```
 
 === "Linux and macOS"
@@ -22,13 +25,15 @@
     1. Clone the repo
 
         ```bash
-        git clone --recurse-submodules https://github.com/gloveboxes/Altair-8800-Emulator
+        git clone --recurse-submodules https://github.com/gloveboxes/Altair-8800-AI-Edition.git
         ```
 
+For an existing checkout, run `git submodule update --init --recursive` from
+the project directory.
 
 ## Open the Solution
 
-1. From command line, navigate to the **Altair-8800-Emulator** folder
+1. From command line, navigate to the **Altair-8800-AI-Edition** folder
 2. Run the following command to open the folder with VS Code.
 
     ```bash
