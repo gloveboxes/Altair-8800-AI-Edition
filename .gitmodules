@@ -4,3 +4,6 @@
 [submodule "external/z80-cpm-container"]
 	path = external/z80-cpm-container
 	url = https://github.com/gloveboxes/z80-cpm-container.git
+[submodule "Apps"]
+	path = Apps
+	url = https://github.com/gloveboxes/z80-cpm-dcc-apps.git

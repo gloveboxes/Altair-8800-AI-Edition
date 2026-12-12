@@ -1,2 +1,0 @@
-# Build the bank-1 library before its two bank-0 clients.
-dcc-projects=lib, doctor, docgen
