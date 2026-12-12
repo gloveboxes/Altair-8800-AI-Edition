@@ -14,7 +14,7 @@ the image before building applications:
 ```sh
 container system start
 python3 scripts/z80_container.py prepare
-pwsh Apps/build-all.ps1
+python3 Apps/build-cpm-app-disks.py -d disks/512kb
 python3 scripts/z80_container.py start
 ```
 

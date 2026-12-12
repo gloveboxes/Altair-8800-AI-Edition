@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Exercise build discovery and real typed-library builds in an isolated tree."""
 
-import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -22,26 +22,36 @@ class BuildAllTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.apps = self.root / "Apps"
-        self.scripts = self.root / "scripts"
-        self.scripts.mkdir()
         for bucket in ("all", "a", "b", "c", "d"):
             (self.apps / f"disk-{bucket}-apps").mkdir(parents=True)
-        shutil.copy2(ROOT / "Apps/build-all.ps1", self.apps)
-        shutil.copy2(ROOT / "scripts/build-dcc-app.ps1", self.scripts)
-        (self.scripts / "cpm-install.ps1").write_text(
-            "param($Image, $HostFile, $CpmFile)\n"
-            "$ErrorActionPreference = 'Stop'\n"
-            "$installed = Join-Path (Split-Path $Image -Parent) 'installed'\n"
-            "New-Item -ItemType Directory -Path $installed -Force | Out-Null\n"
-            "Copy-Item -LiteralPath $HostFile -Destination $installed -Force\n"
-            "Add-Content -LiteralPath $env:BUILD_TEST_LOG "
-            "-Value \"$(Split-Path $Image -Leaf)|$CpmFile\"\n")
+        shutil.copy2(ROOT / "Apps/build-cpm-app-disks.py", self.apps)
+        (self.apps / "install-cpm-apps.py").write_text(
+            """from pathlib import Path
+import shutil
+import sys
+
+workspace = Path(sys.argv[1])
+root = Path(__file__).resolve().parents[1]
+installed = root / "installed"
+installed.mkdir()
+with (root / "installs.log").open("w") as log:
+    for drive in "ABCD":
+        for artifact in sorted((workspace / "files" / drive).iterdir()):
+            shutil.copyfile(artifact, installed / artifact.name)
+            print(f"{drive}:0:{artifact.name}", file=log)
+
+library_demo = workspace / "Apps/disk-b-apps/LIBDEMO"
+shutil.copytree(library_demo, root / "built-libdemo")
+""")
         self.log = self.root / "installs.log"
-        self.env = {**os.environ, "BUILD_TEST_LOG": str(self.log)}
+        self.disk_bytes = b"untouched disk fixture".ljust(524288, b"\0")
         self.images = []
-        for drive in "ABCD":
-            image = self.root / f"{drive}.dsk"
-            image.write_bytes(b"untouched disk fixture")
+        self.disks = self.root / "disks"
+        self.disks.mkdir()
+        for name in ("drive_a_cpm63k.img", "drive_b_bdsc.img",
+                     "drive_c_escape.img", "drive_d_blank.img"):
+            image = self.disks / name
+            image.write_bytes(self.disk_bytes)
             self.images.append(image)
         self.example = self.apps / "disk-b-apps/LIBDEMO"
         shutil.copytree(
@@ -65,32 +75,25 @@ class BuildAllTests(unittest.TestCase):
             "m80c-tool=${DCC_DIR}/m80c\n"
             "l80c-tool=${DCC_DIR}/l80c\n")
 
+    def run_builder(self, *arguments):
+        return subprocess.run(
+            [sys.executable, str(self.apps / "build-cpm-app-disks.py"),
+             "-d", str(self.disks), *arguments], cwd=self.root,
+            capture_output=True, text=True)
+
     def list_jobs(self, *arguments):
-        script = str(self.apps / "build-all.ps1").replace("'", "''")
-        result = subprocess.run(
-            ["pwsh", "-NoLogo", "-NoProfile", "-Command",
-             f"$jobs = @(& '{script}' -ListOnly {' '.join(arguments)}); "
-             "ConvertTo-Json -InputObject $jobs -Depth 4"],
-            capture_output=True, text=True, env=self.env)
+        result = self.run_builder("--list-only", *arguments)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return json.loads(result.stdout)
+        return [tuple(line.split(maxsplit=3)[:3]) for line in result.stdout.splitlines()]
 
     def build(self):
-        if not (DCC / "dccmake").is_file() or not LINKER.is_file():
-            self.skipTest("built typed DCC tools and DCC_L80CC are required")
-        arguments = [
-            "pwsh", "-NoLogo", "-NoProfile", "-File",
-            str(self.apps / "build-all.ps1"),
-            "-DccDirectory", str(DCC), "-LibraryLinker", str(LINKER),
-            "-DiskFormat", "Altair"]
-        for drive, image in zip("ABCD", self.images):
-            arguments += [f"-Disk{drive}", str(image)]
-        return subprocess.run(arguments, capture_output=True, text=True,
-                              env=self.env)
+        if not (DCC / "dccmake").is_file() or not LINKER.is_file() or not shutil.which("ntvcm"):
+            self.skipTest("built DCC tools and ntvcm are required")
+        return self.run_builder("--dcc-directory", str(DCC), "--library-linker", str(LINKER))
 
     def assert_images_untouched(self):
         for image in self.images:
-            self.assertEqual(image.read_bytes(), b"untouched disk fixture")
+            self.assertEqual(image.read_bytes(), self.disk_bytes)
 
     def test_discovers_library_before_host_and_ignores_sdk_and_generated_sources(self):
         for relative in ("host/generated", "lib/build-docgen", "tests/nested"):
@@ -99,10 +102,10 @@ class BuildAllTests(unittest.TestCase):
             (directory / "IGNORE.C").write_text("not a standalone app\n")
         jobs = self.list_jobs()
         self.assertEqual(
-            [(job["Kind"], job["Output"], job["Drives"]) for job in jobs],
+            jobs,
             [("composite", "DATA.LIB,DATATEST.COM", "B"),
              ("dcc", "SUPPORT.COM", "B")])
-        self.assertEqual(self.list_jobs("-AssemblyOnly"), [])
+        self.assertEqual(self.list_jobs("--assembly-only"), [])
         self.assertFalse(self.log.exists())
         self.assert_images_untouched()
 
@@ -114,7 +117,7 @@ class BuildAllTests(unittest.TestCase):
         (nested / "dccmake.txt").write_text(
             "dcc-input=IGNORE.C\ndcc-output=IGNORE\n")
         self.assertEqual(len(self.list_jobs()), 2)
-        self.assertEqual(self.list_jobs("-AssemblyOnly"), [])
+        self.assertEqual(self.list_jobs("--assembly-only"), [])
         self.assertFalse(self.log.exists())
         self.assert_images_untouched()
 
@@ -124,21 +127,23 @@ class BuildAllTests(unittest.TestCase):
         self.assertIn("BUILD ALL PASS: 2 build units", result.stdout)
         self.assertIn("built composite", result.stdout)
         self.assertEqual(self.log.read_text().splitlines(), [
-            "B.dsk|0:DATA.LIB", "B.dsk|0:DATATEST.COM", "B.dsk|0:SUPPORT.COM"])
+            "B:0:DATA.LIB", "B:0:DATATEST.COM", "B:0:SUPPORT.COM"])
         installed = self.root / "installed"
         library = (installed / "DATA.LIB").read_bytes()
         self.assertEqual(library[:5], b"B1LB\x01")
         self.assertEqual(int.from_bytes(library[12:14], "little"), 8)
         self.assertGreater((installed / "DATATEST.COM").stat().st_size, 1024)
-        self.assertTrue((self.example / "host/generated/B1HOST.C").is_file())
-        contract = (self.example / "host/generated/API.H").read_text()
+        built = self.root / "built-libdemo"
+        self.assertTrue((built / "host/generated/B1HOST.C").is_file())
+        contract = (built / "host/generated/API.H").read_text()
         for declaration in ("add16(unsigned int left", "upper(unsigned char * data",
                             "filerd(unsigned char * data",
                             "blkread(unsigned int handle"):
             self.assertIn(declaration, contract)
         self.assertFalse((self.example / "API.H").exists())
-        self.assertTrue((self.example / "lib/build/B1ADAPT.C").is_file())
-        self.assertFalse((self.example / "host/build").exists())
+        self.assertTrue((built / "lib/build/B1ADAPT.C").is_file())
+        self.assertFalse((built / "host/build").exists())
+        self.assertFalse((self.example / "host/generated").exists())
         self.assert_images_untouched()
 
     def test_library_failure_stops_before_installing_or_building_host(self):
@@ -150,7 +155,7 @@ class BuildAllTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("BUILD ALL PASS", result.stdout)
         self.assertFalse(self.log.exists())
-        self.assertFalse(stale.exists())
+        self.assertEqual(stale.read_bytes(), b"stale library")
         self.assertFalse((self.example / "host/DATATEST.COM").exists())
         self.assert_images_untouched()
 
@@ -160,7 +165,7 @@ class BuildAllTests(unittest.TestCase):
         result = self.build()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("project 2/2: host", result.stdout)
-        self.assertTrue((self.example / "lib/build/DATA.LIB").is_file())
+        self.assertIn("built build/DATA.LIB", result.stdout)
         self.assertFalse(self.log.exists())
         self.assertNotIn("BUILD ALL PASS", result.stdout)
         self.assert_images_untouched()
@@ -169,10 +174,7 @@ class BuildAllTests(unittest.TestCase):
         config = self.apps / "disk-b-apps/SUPPORT/dccmake.txt"
         config.write_text(config.read_text().replace(
             "dcc-output=SUPPORT", "dcc-output=DATATEST"))
-        result = subprocess.run(
-            ["pwsh", "-NoLogo", "-NoProfile", "-File",
-             str(self.apps / "build-all.ps1"), "-ListOnly"],
-            capture_output=True, text=True, env=self.env)
+        result = self.run_builder("--list-only")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Duplicate application destination: B:DATATEST.COM",
                       result.stdout + result.stderr)
@@ -185,7 +187,7 @@ class BuildAllTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("BUILD ALL PASS: 3 build units", result.stdout)
         self.assertEqual(self.log.read_text().splitlines(), [
-            "B.dsk|0:DATA.LIB", "B.dsk|0:DATATEST.COM", "B.dsk|0:SUPPORT.COM"])
+            "B:0:DATA.LIB", "B:0:DATATEST.COM", "B:0:SUPPORT.COM"])
         self.assert_images_untouched()
 
     def test_rejects_build_directory_that_would_remove_sources(self):
@@ -194,7 +196,7 @@ class BuildAllTests(unittest.TestCase):
             "dcc-build-dir=build", "dcc-build-dir=.."))
         result = self.build()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Build directory must not be", result.stdout + result.stderr)
+        self.assertIn("Unsafe build directory", result.stdout + result.stderr)
         self.assertTrue((self.example / "lib/DATA.C").is_file())
         self.assertFalse(self.log.exists())
         self.assert_images_untouched()

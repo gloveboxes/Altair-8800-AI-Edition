@@ -172,7 +172,7 @@ any other label. Reference implementation: `Apps/MCPDONE/MCPDONE.ASM` (built via
    changed files in one command.
 4. Update the app's `.SUB` to call `mac` (not `asm`) and to erase the extra
    `.HEX` / `.PRN` / `.SYM` artifacts (or use a `era <app>.*` wildcard).
-5. Build with `pwsh Apps/build-all.ps1` and test the installed program in the
+5. Build with `python3 Apps/build-cpm-app-disks.py -d disks/512kb` and test the installed program in the
    Apple container using the project's 512 KiB disks.
 
 ## Test In The Apple Container

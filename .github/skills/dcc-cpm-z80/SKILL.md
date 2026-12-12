@@ -241,7 +241,7 @@ Use the Altair interactive emulator in the shared Apple container for runtime
 verification. This exercises the project's CP/M, BIOS, terminal input/output,
 and I/O adapter together. On first use, follow the [container setup](../../../docker/README.md).
 
-1. Build the app with `dccmake` from its directory. Use `pwsh Apps/build-all.ps1`
+1. Build the app with `dccmake` from its directory. Use `python3 Apps/build-cpm-app-disks.py -d disks/512kb`
    from the repo root when the test needs a full build and installation.
 2. For a single `.COM`, use the native installer. This example stages `FOO`
    on drive C. Use the drive assigned by the app's folder and substitute the
@@ -276,38 +276,13 @@ For source debugging, use **DCC CP/M: Debug active C file in Apple container**.
 It builds with `-g` and installs the debug binary on a private snapshot of
 drive B. Open `http://127.0.0.1:8081/` for debug target I/O.
 
-**Persistent base disks and SBC copies.**
+**Persistent base disks.**
 
-The normal start task mounts `disks/512kb/` read/write. CP/M edits change those
-same base images that `Apps/build-all.ps1` installs into and copies; there is
-no separate session-save command in this project.
-Startup checks the size and filesystem of all four images with the container's
-read-only `fsck.cpm -n` before refreshing A. Validation failures stop CP/M
-startup without modifying disks; do not bypass checks or repair automatically.
-Finish the CP/M application and stop with Ctrl+] in the task terminal before
-building or copying. Ctrl+C is sent to CP/M for application interrupts.
-Never run an installer alongside a writable emulator.
-
-From `Apps`, choose:
-
-```sh
-pwsh ./build-all.ps1 -c /path/to/Z80ROMlessSBC/src/disks/native
-pwsh ./build-all.ps1 -CloneOnly -c /path/to/Z80ROMlessSBC/src/disks/native
-```
-
-The first builds applications, replaces their destination files while preserving
-unrelated files, then copies A-D. The second preserves all current disk files
-without rebuilding. The existing destination folder is overwritten, including
-D's database; stop the SBC emulator and save wanted changes first.
-Use **Altair: Build apps and copy disks to Z80 SBC** or
-**Altair: Copy current disks to Z80 SBC** for equivalent tasks; both prompt
-for the SBC native directory. Neither flashes hardware.
-
-Native installation uses the shared container's cpmtools, not host cpmtools.
-The SBC validates the copied disks and patches A with its current CP/M, BDOS,
-BIOS and AUTORUN before use. SBC session edits and ESP32 debug-snapshot edits
-are not automatically copied back into ESP32 base disks.
-See the [documented disk workflow](../../../docs/docs/en/90-appendices/10-build-and-install-cpm-apps.md#edit-base-disks-and-copy-to-the-z80-sbc).
+The normal start task mounts `disks/512kb/` read/write. Stop the emulator
+with Ctrl+] before running **Altair: Build application disks**, which updates
+the built app files on those images. Ctrl+C goes to CP/M for application
+interrupts. See the
+[documented disk workflow](../../../docs/docs/en/90-appendices/10-build-and-install-cpm-apps.md#edit-base-disks).
 
 **Compiler options.**
 

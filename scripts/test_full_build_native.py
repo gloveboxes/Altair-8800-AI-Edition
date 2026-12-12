@@ -67,16 +67,15 @@ class FullNativeBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="all native applications ") as name:
             root = Path(name)
             shutil.copytree(ROOT / "Apps", root / "Apps",
-                            ignore=shutil.ignore_patterns("build", "__pycache__", ".DS_Store"))
-            shutil.copytree(ROOT / "scripts", root / "scripts")
+                            ignore=shutil.ignore_patterns(".git", "build", "__pycache__", ".DS_Store"))
             shutil.copytree(ROOT / "disks/512kb", root / "disks/512kb")
             target = root / "external/z80-cpm-container"
             target.parent.mkdir(parents=True)
             target.symlink_to(CONTAINER, target_is_directory=True)
             result = subprocess.run(
-                ["pwsh", "-NoLogo", "-NoProfile", "-File", str(root / "Apps/build-all.ps1"),
-                 "-DccDirectory", str(dcc), "-LibraryLinker", str(dcc / "l80c"),
-                 "-Ntvcm", str(ntvcm), "-Python", sys.executable],
+                [sys.executable, str(root / "Apps/build-cpm-app-disks.py"), "-d", str(root / "disks/512kb"),
+                 "--dcc-directory", str(dcc), "--library-linker", str(dcc / "l80c"),
+                 "--ntvcm", str(ntvcm)],
                 cwd=root, env=os.environ.copy(), text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("BUILD ALL PASS", result.stdout)

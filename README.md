@@ -20,6 +20,10 @@ directory:
 git submodule update --init --recursive
 ```
 
+If you plan to edit the shared apps, run `git -C Apps switch main` from the
+project root. Commit app changes inside `Apps/`, then record the updated
+submodule commit in this repository.
+
 The ESP32 firmware does not require the submodules. See
 [Apple container CP/M](docker/README.md) for local app testing and debugging.
 

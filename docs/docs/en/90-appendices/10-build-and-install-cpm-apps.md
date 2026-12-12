@@ -1,15 +1,15 @@
 # Build and Install CP/M Apps
 
 Host-compiled dcc applications can be built and installed directly into a
-CP/M disk image. The Apple container and `Apps/build-all.ps1` use the same
+CP/M disk image. The Apple container and `Apps/build-cpm-app-disks.py` use the same
 writable 512 KiB base images in `disks/512kb/`.
-See [Apps/README.md](https://github.com/gloveboxes/esp32-altair-8800/blob/main/Apps/README.md)
+See [Apps/README.md](https://github.com/gloveboxes/z80-cpm-dcc-apps#readme)
 for the complete build and disk selection.
 
 The per-app Altair disk workflow is:
 
 ```powershell
-pwsh ./Apps/ATTN/build-app.ps1
+pwsh ./Apps/disk-c-apps/ATTN/build-app.ps1
 ```
 
 The script is cross-platform and runs under PowerShell 7 on macOS, Linux, and
@@ -17,10 +17,10 @@ Windows.
 
 ## Prerequisites
 
-The default 512 KiB `Apps/build-all.ps1` workflow uses Apple container on
-Apple silicon macOS for disk installation, not host cpmtools. Start the
-container service and run `python3 scripts/z80_container.py prepare` before
-building. See [local container setup](../40-deploy-with-docker/15-install-prerequisites.md).
+The 512 KiB builder needs Python 3.9+, DCC, and `ntvcm`. Initialize the
+`Apps` and `z80-cpm-container` submodules. Disk installation uses host
+`cpmtools` or Apple Container on macOS. See
+[local container setup](../40-deploy-with-docker/15-install-prerequisites.md).
 
 The per-app Altair disk workflow requires the following host tools.
 
@@ -84,110 +84,31 @@ performs these steps:
 PowerShell stops at the first failed command, so the disk installation only
 runs after a successful compile, assemble, and link.
 
-## Build all applications and composite projects
+## Build the application disks
 
-Build and install the complete dcc application cohort with:
-
-```powershell
-pwsh ./Apps/build-all.ps1 -DccDirectory /path/to/dcc `
-    -LibraryLinker /path/to/dcc/l80c
-```
-
-The script scans `Apps/disk-{all,a,b,c,d}-apps` recursively. Folder placement
-selects target drives; generated/build/test folders and `disk-ignore` are
-excluded. It discovers C configurations, standalone C sources, assembly and
-BASIC applications without requiring per-app `build-app.ps1` wrappers.
-Duplicate CP/M destinations are rejected before building or changing images.
-
-For LIBDEMO, one root configuration defines the unit:
-
-```ini
-dcc-projects=lib,host
-```
-
-The root is scheduled once; the referenced child folders retain their
-individual configurations but are not scheduled separately. One `dccmake`
-invocation builds the library, generates typed wrappers, then builds the host.
-Only after all child builds succeed are their `.LIB` and `.COM` outputs
-collected and installed. Failure stops before installing any output of that
-unit. Earlier successful units remain installed; installation is still
-file-by-file, not a transaction covering all drives or outputs.
-
-`-LibraryLinker` (defaulting to `DCC_L80CC`) supplies the special fixed-address
-library linker only to LIB children. COM children keep their normal linker.
-Without an override, child configurations select their own linkers.
-
-The default targets are `disks/512kb/drive_{a,b,c,d}_*.img`. The SBC installer
-copies into a temporary image, verifies the file and preserves the reserved
-tracks before replacing the image. Use `-DiskFormat Altair` to select the
-ESP32 88-DCDD images described below. The Apple container uses the 512 KiB images.
-
-Preview with `-ListOnly` without invoking tools or writing disks. The summary
-counts build units; a composite unit can produce more than one installed file.
-See [Apps/README.md](https://github.com/gloveboxes/esp32-altair-8800/blob/main/Apps/README.md)
-for assembly-only builds, image overrides and isolated regression commands.
-
-## Edit base disks and copy to the Z80 SBC
-
-1. Run **Run interactive CP/M emulator** from **Tasks: Run Task**, or
-   `python3 scripts/z80_container.py start` from this repository root.
-2. Edit, create or delete files in CP/M. Changes persist directly in
-   `disks/512kb/`; there is no session-disk save step in this project.
-3. Finish the CP/M application and stop the container with **Ctrl+]** in the
-   task terminal. Stop the SBC emulator too before copying its disk sources.
-4. From this project's `Apps` directory, choose one of these commands:
+Stop the emulator, then choose **Tasks: Run Task → Altair: Build application
+disks** in VS Code, or run the shared builder from the Altair repo root:
 
 ```sh
-# Build/install applications, then copy all four disks.
-pwsh ./build-all.ps1 -c /path/to/Z80ROMlessSBC/src/disks/native
-
-# Copy current disks, including CP/M edits, without building anything.
-pwsh ./build-all.ps1 -CloneOnly -c /path/to/Z80ROMlessSBC/src/disks/native
+python3 Apps/build-cpm-app-disks.py -d disks/512kb
 ```
 
-The destination directory must exist. Both commands overwrite all four SBC
-native images, including D's database. Build-and-copy replaces each built
-application's destination file but preserves unrelated files. Use copy-only
-when you want to keep an edited file that the application build would replace.
-Copying only occurs after a successful build; a failed build can leave earlier
-successful application installations in the ESP32 base disks.
+On Windows, use `py -3` in place of `python3`. The required `-d` flag points
+to the directory with the four existing 512 KiB images. The builder compiles
+apps from `Apps/`, stages their outputs, and validates the images before
+replacing application files in CP/M user area 0. Other files and system
+tracks are preserved. Add `--list-only` to preview jobs.
 
-### VS Code tasks
+### Edit base disks
 
-Open **Tasks: Run Task**:
+**Run interactive CP/M emulator** mounts the same `disks/512kb/` images
+read/write. Changes made at the CP/M prompt persist directly. Stop it with
+Ctrl+] before building so the builder can update the images. Ctrl+C goes to
+CP/M for application interrupts.
 
-| Task | Function |
-| --- | --- |
-| **Run interactive CP/M emulator** | Check all four base disks with read-only `fsck.cpm` before refreshing A and starting CP/M; abort without disk changes on failure. CP/M edits persist. Ctrl+] in the task terminal stops it; Ctrl+C goes to CP/M. |
-| **Build Apple container** | Build the container image and host audio client without starting CP/M or copying disks. |
-| **Altair: Build apps and copy disks to Z80 SBC** | Prepare the container, build/install applications, then copy A-D to the chosen SBC native folder. |
-| **Altair: Copy current disks to Z80 SBC** | Copy A-D without rebuilding applications. |
-
-Both copy tasks prompt for the existing SBC `src/disks/native/` directory.
-The suggested relative path is for sibling checkouts under
-`GitHub/esp32/esp32-altair-8800` and `GitHub/Z80ROMlessSBC`; enter an absolute
-path for another layout. These tasks do not flash either board.
-
-For C debugging, choose **DCC CP/M: Debug active C file in Apple container**
-and press **F5**. It automatically builds the active application with debug
-metadata and prepares a private disk snapshot. Debug-session file changes do
-not update the base disks. The preparation helpers are hidden from the task
-picker; use the normal start task when editing persistent disk contents.
-
-### Use the copies in the SBC project
-
-The SBC's **Run interactive CP/M emulator**, **Refresh CP/M container and
-session disks**, and Pico disk tasks all read `src/disks/native/`.
-They check exact image sizes and validate source and prepared filesystems with
-the container's `fsck.cpm -n`. Drive A is patched with the SBC checkout's current
-CP/M, BDOS, BIOS and AUTORUN; B-D are unchanged copies.
-No import task is required.
-
-SBC emulator writes go to its `build/cpm-session/` copies, not back to the ESP32
-base disks. Copying is one-way; SBC edits do not automatically synchronize to
-this project. See the
-[SBC disk workflow](https://gloveboxes.github.io/Z80ROMlessSBC/en/related-projects/#altair-8800-ai-edition)
-and follow its power/confirmation requirements before any Pico flashing.
+**DCC CP/M: Debug active C file in Apple container** (F5) builds with debug
+metadata and prepares a private disk snapshot. Use the interactive emulator
+for persistent disk edits.
 
 ## Reusing the installer
 

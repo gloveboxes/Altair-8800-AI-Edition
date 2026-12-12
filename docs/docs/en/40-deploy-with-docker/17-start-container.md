@@ -19,11 +19,11 @@ A-D appear in the task terminal before the CP/M prompt.
 
 The project's `disks/512kb` is always mounted read/write. Drive A boot tracks
 and `AUTORUN.COM` are refreshed on startup; other files persist. These are the
-same base disks used by `Apps/build-all.ps1`, not temporary session copies.
+same base disks used by `Apps/build-cpm-app-disks.py`, not temporary session copies.
 You can edit, create and delete files from CP/M, then stop with Ctrl+] in the
 task terminal.
 Stop the emulator before host-side builds or disk copies.
-See [editing and copying base disks to the Z80 SBC](../90-appendices/10-build-and-install-cpm-apps.md#edit-base-disks-and-copy-to-the-z80-sbc)
+See [editing base disks](../90-appendices/10-build-and-install-cpm-apps.md#edit-base-disks)
 for build-and-copy, copy-only and VS Code tasks.
 
 `--web-port`, `--sound-port` and

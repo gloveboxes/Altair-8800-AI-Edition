@@ -18,7 +18,7 @@ Install PowerShell 7, dcc/ntvcm and cpmtools (`cpmrm` and `cpmcp`). Then use
 the app's `build-app.ps1`, or the aggregate build:
 
 ```powershell
-pwsh ./Apps/BUILDALL/build-all.ps1
+python3 Apps/build-cpm-app-disks.py -d disks/512kb
 ```
 
 Stop the emulator before installing into its disk image. For build-only

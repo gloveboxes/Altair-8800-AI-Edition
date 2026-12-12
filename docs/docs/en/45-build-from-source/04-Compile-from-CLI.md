@@ -32,6 +32,10 @@ other submodules.
 For an existing checkout, run `git submodule update --init --recursive` from
 the project directory.
 
+If you plan to edit the shared apps, run `git -C Apps switch main` from the
+project root. Commit app changes inside `Apps/`, then record the updated
+submodule commit in this repository.
+
 ## Build the Solution
 
 1. From a terminal window, go to the **Altair-8800-AI-Edition/src** folder that you cloned to your computer.
